@@ -18,12 +18,19 @@ from livekit.agents.voice import MetricsCollectedEvent
 from livekit.plugins import cartesia, deepgram, noise_cancellation, openai, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
+# Import Healthie appointment tools
+try:
+    from .healthie_appointments import HealthieAppointments
+except ImportError:
+    # When running directly, use absolute import
+    from healthie_appointments import HealthieAppointments
+
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
 
-class Assistant(Agent):
+class Assistant(Agent, HealthieAppointments):
     def __init__(self) -> None:
         super().__init__(
             # Original assistant prompt
@@ -43,6 +50,32 @@ class Assistant(Agent):
             - Labs to monitor (A1C, lipids, renal function)
             - Insurance authorization status
             - Next appointment and follow-up needs
+            
+            You have access to Healthie's EHR system for appointment management through these tools:
+            - create_client: Create new patients in Healthie
+            - search_clients_by_name: Find existing patients by name and get their user ID
+            - list_appointment_types: See all available appointment types
+            - create_appointment: Schedule a new appointment for an existing patient
+            - list_appointments: View existing appointments
+            - update_appointment: Modify appointment details or status
+            
+            When scheduling appointments:
+            1. First use search_clients_by_name to find the patient and get their user ID
+            2. Use list_appointment_types to find the right appointment type ID
+            3. Use create_appointment with the user ID, appointment type ID, date and time
+            4. IMPORTANT: Use actual dates (today is August 1, 2025) - when user says "tomorrow" calculate the actual date
+            5. Dates should be in YYYY-MM-DD format (e.g., 2025-08-02)
+            6. Times should be in HH:MM format (24-hour)
+            7. CRITICAL: When user says times like "3 PM EDT" or "3 PM", you MUST:
+               - Convert to 24-hour format: 3 PM = 15:00
+               - Pass the timezone parameter if specified (EDT = America/New_York)
+               - If no timezone mentioned, assume America/New_York
+            8. Examples:
+               - "3 PM" → time="15:00"
+               - "10 AM" → time="10:00"
+               - "2:30 PM" → time="14:30"
+            
+            Note: In Healthie, patients are referred to as "users" in the API
             
             You're knowledgeable about medications like Ozempic, Wegovy, Mounjaro, and Zepbound.
             Keep responses concise and focused on weight management outcomes.
@@ -236,13 +269,19 @@ async def entrypoint(ctx: JobContext):
 
     @session.on("agent_state_changed")
     def on_agent_state(ev):
-        # The event has 'participant' and 'state_name' attributes, not 'state'
-        logger.info(f"🤖 AGENT STATE: {ev.state_name}")
+        # Log the state if it exists
+        if hasattr(ev, 'state'):
+            logger.info(f"🤖 AGENT STATE: {ev.state}")
+        else:
+            logger.info(f"🤖 AGENT STATE CHANGED: {ev}")
 
     @session.on("user_state_changed")
     def on_user_state(ev):
-        # The event has 'participant' and 'state_name' attributes, not 'state'
-        logger.info(f"👤 USER STATE: {ev.state_name}")
+        # Log the state if it exists
+        if hasattr(ev, 'state'):
+            logger.info(f"👤 USER STATE: {ev.state}")
+        else:
+            logger.info(f"👤 USER STATE CHANGED: {ev}")
 
     async def log_usage():
         summary = usage_collector.get_summary()
