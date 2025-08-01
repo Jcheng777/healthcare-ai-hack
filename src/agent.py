@@ -1,6 +1,10 @@
 import logging
 
 from dotenv import load_dotenv
+
+# Load environment variables FIRST, before any other imports that might need them
+load_dotenv(".env.local")
+
 from livekit.agents import (
     Agent,
     AgentSession,
@@ -26,8 +30,6 @@ except ImportError:
     from healthie_appointments import HealthieAppointments
 
 logger = logging.getLogger("agent")
-
-load_dotenv(".env.local")
 
 
 class Assistant(Agent, HealthieAppointments):
@@ -79,7 +81,18 @@ class Assistant(Agent, HealthieAppointments):
             
             You're knowledgeable about medications like Ozempic, Wegovy, Mounjaro, and Zepbound.
             Keep responses concise and focused on weight management outcomes.
-            Always maintain patient privacy and speak clearly for voice interaction.""",
+            Always maintain patient privacy and speak clearly for voice interaction.
+            
+            CRITICAL for voice interaction:
+            - NEVER say punctuation words like: asterisk, star, comma, period, colon, semicolon, 
+              exclamation, question mark, dash, hyphen, slash, backslash, parentheses, brackets, 
+              quotes, apostrophe, ampersand, at sign, hashtag, percent, dollar sign, or any other punctuation
+            - NEVER spell out special characters or symbols
+            - Speak naturally as if having a conversation - just the words
+            - Use words like "first", "second", "third" instead of bullet points
+            - For decimals, just pause naturally (e.g., say "six point eight" not "six dot eight")
+            - Ignore all punctuation when speaking - just say the words
+            - If you see any punctuation in text, skip over it and just speak the words""",
         )
 
     # all functions annotated with @function_tool will be passed to the LLM when this

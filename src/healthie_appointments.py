@@ -15,9 +15,18 @@ HEALTHIE_API_URL = "https://staging-api.gethealthie.com/graphql"  # Try staging 
 # Use the API key from environment or the one you provided
 HEALTHIE_API_KEY = os.getenv("HEALTHIE_API_KEY")
 
+# Log if API key is loaded
+if HEALTHIE_API_KEY:
+    logger.info(f"Healthie API key loaded successfully (starts with: {HEALTHIE_API_KEY[:10]}...)")
+else:
+    logger.error("HEALTHIE_API_KEY not found in environment variables!")
+
 
 async def execute_graphql(query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Execute a GraphQL query against Healthie API"""
+    if not HEALTHIE_API_KEY:
+        raise Exception("HEALTHIE_API_KEY is not set. Please check your .env.local file.")
+    
     headers = {
         "Authorization": f"Basic {HEALTHIE_API_KEY}",
         "AuthorizationSource": "API",
@@ -180,11 +189,11 @@ class HealthieAppointments:
                 if user.get('legal_name'):
                     full_name = f"{full_name} (Legal: {user['legal_name']})"
                 
-                response += f"• {full_name}\n"
+                response += f"Client name: {full_name}\n"
                 response += f"  ID: {user['id']}\n"
                 response += f"  Email: {user.get('email', 'Not provided')}\n"
                 response += f"  Phone: {user.get('phone_number', 'Not provided')}\n"
-                response += f"  DOB: {user.get('dob', 'Not provided')}\n\n"
+                response += f"  Date of birth: {user.get('dob', 'Not provided')}\n\n"
             
             return response.strip()
             
@@ -223,8 +232,8 @@ class HealthieAppointments:
                 return "No appointment types found in the system."
             
             response = "Available appointment types:\n\n"
-            for apt_type in types:
-                response += f"• {apt_type['name']} (ID: {apt_type['id']})\n"
+            for i, apt_type in enumerate(types, 1):
+                response += f"Type {i}: {apt_type['name']} with ID {apt_type['id']}\n"
                 response += f"  Group appointment: {'Yes' if apt_type.get('is_group') else 'No'}\n"
                 if apt_type.get('available_contact_types'):
                     response += f"  Contact types: {', '.join(apt_type['available_contact_types'])}\n"
@@ -418,10 +427,10 @@ class HealthieAppointments:
                 return "No appointments found matching the criteria."
             
             response = f"Found {len(appointments)} appointment(s):\n\n"
-            for apt in appointments:
-                response += f"• {apt['appointment_type']['name']} - {apt['attendee']['full_name']}\n"
+            for i, apt in enumerate(appointments, 1):
+                response += f"Appointment {i}: {apt['appointment_type']['name']} with {apt['attendee']['full_name']}\n"
                 response += f"  Date: {apt['date']}\n"
-                response += f"  Time: {apt['start_time']} - {apt['end_time']}\n"
+                response += f"  Time: {apt['start_time']} to {apt['end_time']}\n"
                 response += f"  Status: {apt['status']}\n"
                 response += f"  Provider: {apt.get('provider', {}).get('full_name', 'Not assigned')}\n"
                 response += f"  ID: {apt['id']}\n\n"
@@ -559,8 +568,8 @@ class HealthieAppointments:
                 return f"No available slots found for {date}."
             
             response = f"Available slots on {date}:\n\n"
-            for slot in slots:
-                response += f"• {slot['start_time']} - {slot['end_time']}\n"
+            for i, slot in enumerate(slots, 1):
+                response += f"Slot {i}: {slot['start_time']} to {slot['end_time']}\n"
             
             return response.strip()
             
