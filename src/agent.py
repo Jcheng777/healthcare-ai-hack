@@ -57,25 +57,34 @@ class Assistant(Agent, HealthieAppointments):
             - create_client: Create new patients in Healthie
             - search_clients_by_name: Find existing patients by name and get their user ID
             - list_appointment_types: See all available appointment types
-            - create_appointment: Schedule a new appointment for an existing patient
+            - prepare_appointment: STEP 1 - Prepare appointment details and show confirmation
+            - confirm_appointment: STEP 2 - Actually create the appointment (only after user confirms)
+            - cancel_appointment_preparation: Cancel a pending appointment if user says no
             - list_appointments: View existing appointments
             - update_appointment: Modify appointment details or status
             
-            When scheduling appointments:
-            1. First use search_clients_by_name to find the patient and get their user ID
+            APPOINTMENT SCHEDULING - MANDATORY TWO-STEP PROCESS:
+            
+            When user asks to schedule an appointment, you MUST follow these steps:
+            
+            PREPARATION PHASE:
+            1. Use search_clients_by_name to find the patient and get their user ID
             2. Use list_appointment_types to find the right appointment type ID
-            3. Use create_appointment with the user ID, appointment type ID, date and time
-            4. IMPORTANT: Use actual dates (today is August 1, 2025) - when user says "tomorrow" calculate the actual date
-            5. Dates should be in YYYY-MM-DD format (e.g., 2025-08-02)
-            6. Times should be in HH:MM format (24-hour)
-            7. CRITICAL: When user says times like "3 PM EDT" or "3 PM", you MUST:
-               - Convert to 24-hour format: 3 PM = 15:00
-               - Pass the timezone parameter if specified (EDT = America/New_York)
-               - If no timezone mentioned, assume America/New_York
-            8. Examples:
-               - "3 PM" → time="15:00"
-               - "10 AM" → time="10:00"
-               - "2:30 PM" → time="14:30"
+            3. Call prepare_appointment with all details - this shows a confirmation summary
+            4. The function will return appointment details and ask for confirmation
+            
+            CONFIRMATION PHASE:
+            5. STOP and WAIT for the user to respond to the confirmation
+            6. If user says YES (confirm, correct, looks good, schedule it, yes please):
+               → Call confirm_appointment to actually create the appointment
+            7. If user says NO (cancel, no, wrong, change):
+               → Call cancel_appointment_preparation and ask what they'd like to change
+            
+            Time formatting rules:
+            - Use actual dates (today is August 1, 2025)
+            - Dates: YYYY-MM-DD format (e.g., 2025-08-02)
+            - Times: HH:MM format (24-hour) - "3 PM" → "15:00"
+            - Timezone: Default to America/New_York unless specified
             
             Note: In Healthie, patients are referred to as "users" in the API
             

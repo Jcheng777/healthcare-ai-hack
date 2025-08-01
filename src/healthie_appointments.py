@@ -66,6 +66,10 @@ async def execute_graphql(query: str, variables: Optional[Dict[str, Any]] = None
 class HealthieAppointments:
     """Function tools for Healthie appointment management"""
     
+    def __init__(self):
+        # Store pending appointment details for confirmation
+        self.pending_appointment = None
+    
     @function_tool
     async def create_client(
         self,
@@ -246,7 +250,7 @@ class HealthieAppointments:
             return f"Failed to list appointment types: {str(e)}"
     
     @function_tool
-    async def create_appointment(
+    async def prepare_appointment(
         self,
         user_id: str,
         appointment_type_id: str,
@@ -256,7 +260,7 @@ class HealthieAppointments:
         other_party_id: Optional[str] = None,
         timezone: str = "America/New_York"
     ):
-        """Create a new appointment for an existing client.
+        """Prepare an appointment for confirmation before creating it.
         
         Args:
             user_id: The client's user ID (get this using search_clients_by_name)
@@ -267,19 +271,85 @@ class HealthieAppointments:
             other_party_id: Provider ID (optional, defaults to authenticated user)
             timezone: Timezone for the appointment (default: America/New_York for EDT/EST)
         """
-        logger.info(f"Creating appointment for user {user_id} on {date} at {time} in {timezone}")
+        logger.info(f"Preparing appointment for user {user_id} on {date} at {time} in {timezone}")
         
-        # Parse the datetime in the specified timezone
-        dt = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
-        dt_with_tz = dt.replace(tzinfo=ZoneInfo(timezone))
+        # First, let's get the client and appointment type details for confirmation
+        try:
+            # Get client details
+            client_query = """
+            query GetUser($id: ID!) {
+                user(id: $id) {
+                    id
+                    first_name
+                    last_name
+                    email
+                }
+            }
+            """
+            client_result = await execute_graphql(client_query, {"id": user_id})
+            client = client_result.get("user", {})
+            
+            # Get appointment type details
+            type_query = """
+            query GetAppointmentType($id: ID!) {
+                appointmentType(id: $id) {
+                    id
+                    name
+                }
+            }
+            """
+            type_result = await execute_graphql(type_query, {"id": appointment_type_id})
+            apt_type = type_result.get("appointmentType", {})
+            
+            # Parse the datetime in the specified timezone
+            dt = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
+            dt_with_tz = dt.replace(tzinfo=ZoneInfo(timezone))
+            
+            # Convert to UTC for the API
+            dt_utc = dt_with_tz.astimezone(ZoneInfo("UTC"))
+            datetime_str = dt_utc.strftime("%Y-%m-%dT%H:%M:%S")
+            
+            # Store the pending appointment details
+            self.pending_appointment = {
+                "user_id": user_id,
+                "appointment_type_id": appointment_type_id,
+                "datetime": datetime_str,
+                "contact_type": contact_type,
+                "other_party_id": other_party_id,
+                "timezone": timezone,
+                "display_time": time,
+                "display_date": date,
+                "client_name": f"{client.get('first_name', '')} {client.get('last_name', '')}".strip() or f"Client ID {user_id}",
+                "appointment_type_name": apt_type.get('name', f'Type ID {appointment_type_id}')
+            }
+            
+            # Format the datetime for display
+            dt_display = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
+            formatted_date = dt_display.strftime("%B %d, %Y")  # e.g., "August 2, 2025"
+            formatted_time = dt_display.strftime("%I:%M %p")   # e.g., "3:00 PM"
+            
+            return f"""I'm ready to schedule the following appointment. Please confirm these details:
+
+Patient: {self.pending_appointment['client_name']}
+Appointment type: {self.pending_appointment['appointment_type_name']}
+Date: {formatted_date}
+Time: {formatted_time} {timezone.split('/')[-1]}
+Contact method: {contact_type}
+
+To confirm and create this appointment, please say "yes" or "confirm".
+To cancel, say "no" or "cancel"."""
+            
+        except Exception as e:
+            logger.error(f"Error preparing appointment: {e}")
+            return f"Failed to prepare appointment: {str(e)}"
         
-        # Convert to UTC for the API (assuming Healthie API expects UTC)
-        dt_utc = dt_with_tz.astimezone(ZoneInfo("UTC"))
+    @function_tool
+    async def confirm_appointment(self):
+        """Confirm and create the pending appointment after user confirmation."""
+        if not self.pending_appointment:
+            return "No appointment is pending confirmation. Please prepare an appointment first."
         
-        # Format for the API
-        datetime_str = dt_utc.strftime("%Y-%m-%dT%H:%M:%S")
-        
-        logger.info(f"Converted {date} {time} {timezone} to UTC: {datetime_str}")
+        logger.info(f"Confirming appointment creation for {self.pending_appointment['client_name']}")
         
         mutation = """
         mutation CreateAppointment(
@@ -325,20 +395,22 @@ class HealthieAppointments:
         """
         
         variables = {
-            "user_id": user_id,
-            "appointment_type_id": appointment_type_id,
-            "datetime": datetime_str,
-            "contact_type": contact_type
+            "user_id": self.pending_appointment["user_id"],
+            "appointment_type_id": self.pending_appointment["appointment_type_id"],
+            "datetime": self.pending_appointment["datetime"],
+            "contact_type": self.pending_appointment["contact_type"]
         }
         
-        if other_party_id:
-            variables["other_party_id"] = other_party_id
+        if self.pending_appointment.get("other_party_id"):
+            variables["other_party_id"] = self.pending_appointment["other_party_id"]
         
         try:
             result = await execute_graphql(mutation, variables)
             
             if result.get("createAppointment", {}).get("appointment"):
                 apt = result["createAppointment"]["appointment"]
+                # Clear the pending appointment
+                self.pending_appointment = None
                 return f"""Successfully created appointment:
                 Client: {apt['user']['full_name']}
                 Type: {apt['appointment_type']['name']}
@@ -349,11 +421,25 @@ class HealthieAppointments:
             else:
                 messages = result.get("createAppointment", {}).get("messages", [])
                 errors = [f"{m['field']}: {m['message']}" for m in messages]
+                # Clear the pending appointment even on failure
+                self.pending_appointment = None
                 return f"Failed to create appointment. Errors: {', '.join(errors)}"
                 
         except Exception as e:
             logger.error(f"Error creating appointment: {e}")
+            # Clear the pending appointment even on failure
+            self.pending_appointment = None
             return f"Failed to create appointment: {str(e)}"
+    
+    @function_tool
+    async def cancel_appointment_preparation(self):
+        """Cancel the pending appointment preparation."""
+        if not self.pending_appointment:
+            return "No appointment is pending. Nothing to cancel."
+        
+        client_name = self.pending_appointment.get('client_name', 'the client')
+        self.pending_appointment = None
+        return f"Appointment preparation for {client_name} has been cancelled."
     
     @function_tool
     async def list_appointments(
@@ -376,25 +462,21 @@ class HealthieAppointments:
         logger.info(f"Listing appointments with filters: client={client_id}, dates={start_date} to {end_date}")
         
         query = """
-        query ListAppointments($client_id: ID, $start_date: String, $end_date: String, $status: String, $limit: Int) {
+        query ListAppointments($user_id: ID, $filter: AppointmentFilter, $offset: Int, $should_paginate: Boolean) {
             appointments(
-                client_id: $client_id,
-                start_date: $start_date,
-                end_date: $end_date,
-                status: $status,
-                limit: $limit,
-                order_by: "date",
-                order: "desc"
+                user_id: $user_id,
+                filter: $filter,
+                offset: $offset,
+                should_paginate: $should_paginate
             ) {
                 id
                 date
-                start_time
-                end_time
-                status
+                contact_type
+                pm_status
                 appointment_type {
                     name
                 }
-                attendee {
+                user {
                     id
                     full_name
                 }
@@ -407,17 +489,24 @@ class HealthieAppointments:
         """
         
         variables = {
-            "limit": limit
+            "should_paginate": True,
+            "offset": 0
         }
         
-        if client_id:
-            variables["client_id"] = client_id
-        if start_date:
-            variables["start_date"] = start_date
-        if end_date:
-            variables["end_date"] = end_date
+        # Build filter object
+        filter_obj = {}
+        if start_date or end_date:
+            filter_obj["start_date"] = start_date or "2025-01-01"
+            filter_obj["end_date"] = end_date or "2025-12-31"
+        # Note: pm_status might be the correct field instead of status
         if status:
-            variables["status"] = status
+            filter_obj["pm_status"] = status
+            
+        if filter_obj:
+            variables["filter"] = filter_obj
+            
+        if client_id:
+            variables["user_id"] = client_id
         
         try:
             result = await execute_graphql(query, variables)
@@ -428,10 +517,10 @@ class HealthieAppointments:
             
             response = f"Found {len(appointments)} appointment(s):\n\n"
             for i, apt in enumerate(appointments, 1):
-                response += f"Appointment {i}: {apt['appointment_type']['name']} with {apt['attendee']['full_name']}\n"
+                response += f"Appointment {i}: {apt['appointment_type']['name']} with {apt['user']['full_name']}\n"
                 response += f"  Date: {apt['date']}\n"
-                response += f"  Time: {apt['start_time']} to {apt['end_time']}\n"
-                response += f"  Status: {apt['status']}\n"
+                response += f"  Contact type: {apt.get('contact_type', 'Not specified')}\n"
+                response += f"  Status: {apt.get('pm_status', 'scheduled')}\n"
                 response += f"  Provider: {apt.get('provider', {}).get('full_name', 'Not assigned')}\n"
                 response += f"  ID: {apt['id']}\n\n"
             
@@ -445,18 +534,20 @@ class HealthieAppointments:
     async def update_appointment(
         self,
         appointment_id: str,
-        status: Optional[str] = None,
+        pm_status: Optional[str] = None,
         date: Optional[str] = None,
         time: Optional[str] = None,
+        contact_type: Optional[str] = None,
         notes: Optional[str] = None
     ):
         """Update an existing appointment.
         
         Args:
             appointment_id: The appointment ID to update
-            status: New status: scheduled, occurred, cancelled (optional)
+            pm_status: New status: scheduled, occurred, cancelled (optional)
             date: New date in YYYY-MM-DD format (optional)
             time: New time in HH:MM format (optional)
+            contact_type: How the appointment will be conducted (optional)
             notes: Updated notes (optional)
         """
         logger.info(f"Updating appointment {appointment_id}")
@@ -467,13 +558,12 @@ class HealthieAppointments:
                 appointment {
                     id
                     date
-                    start_time
-                    end_time
-                    status
+                    contact_type
+                    pm_status
                     appointment_type {
                         name
                     }
-                    attendee {
+                    user {
                         full_name
                     }
                 }
@@ -490,10 +580,12 @@ class HealthieAppointments:
             "input": {}
         }
         
-        if status:
-            variables["input"]["status"] = status
+        if pm_status:
+            variables["input"]["pm_status"] = pm_status
         if date and time:
             variables["input"]["datetime"] = f"{date}T{time}:00"
+        if contact_type:
+            variables["input"]["contact_type"] = contact_type
         if notes:
             variables["input"]["notes"] = notes
         
@@ -506,11 +598,11 @@ class HealthieAppointments:
             if result.get("updateAppointment", {}).get("appointment"):
                 apt = result["updateAppointment"]["appointment"]
                 return f"""Successfully updated appointment:
-                Client: {apt['attendee']['full_name']}
+                Client: {apt['user']['full_name']}
                 Type: {apt['appointment_type']['name']}
                 Date: {apt['date']}
-                Time: {apt['start_time']} - {apt['end_time']}
-                Status: {apt['status']}"""
+                Contact Type: {apt.get('contact_type', 'Not specified')}
+                Status: {apt.get('pm_status', 'Not specified')}"""
             else:
                 messages = result.get("updateAppointment", {}).get("messages", [])
                 errors = [f"{m['field']}: {m['message']}" for m in messages]
@@ -520,9 +612,10 @@ class HealthieAppointments:
             logger.error(f"Error updating appointment: {e}")
             return f"Failed to update appointment: {str(e)}"
     
-    # Note: availableSlots query not available in sandbox API
+    # Note: availableSlots query may not be available in sandbox API
+    # Commenting out as it uses fields that don't exist in sandbox
     # @function_tool
-    async def get_available_slots(
+    async def get_available_slots_disabled(
         self,
         provider_id: str,
         appointment_type_id: str,
